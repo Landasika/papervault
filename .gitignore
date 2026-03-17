@@ -48,6 +48,7 @@ logs/
 # Storage
 storage/temp/
 storage/cache/
+storage/papers/
 
 # Docker
 docker-compose.override.yml
