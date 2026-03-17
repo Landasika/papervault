@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PaperVault MVP+</title>
+  <style>
+    :root { --bg:#0b1020; --card:#121a33; --text:#e8ecff; --muted:#9fb0ff; --line:#2a376b; --ok:#26c281; --warn:#ff6b6b; --btn:#4c6fff; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto; background:var(--bg); color:var(--text); }
+    .wrap { max-width: 1120px; margin: 24px auto; padding: 0 16px; }
+    h1 { margin: 0 0 16px; font-size: 28px; }
+    .grid { display:grid; grid-template-columns: 1fr; gap: 12px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    input, select, button { border-radius:10px; border:1px solid var(--line); background:#0d1530; color:var(--text); padding:10px 12px; }
+    input, select { min-width: 120px; }
+    button { background: var(--btn); border-color: transparent; cursor:pointer; }
+    button.secondary { background: transparent; border:1px solid var(--line); }
+    button:disabled { opacity:.55; cursor:not-allowed; }
+    .linkbtn { background:none; border:none; color:#9fc0ff; cursor:pointer; padding:0; text-align:left; }
+    .muted { color: var(--muted); font-size: 13px; }
+    table { width:100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { border-bottom:1px solid var(--line); padding:10px 6px; text-align:left; font-size: 14px; vertical-align: top; }
+    th { color: var(--muted); font-weight:600; }
+    .right { margin-left:auto; }
+    .ok { color: var(--ok); }
+    .err { color: var(--warn); }
+    .status { font-size: 13px; min-height: 18px; }
+    .toast { position: fixed; right: 16px; bottom: 16px; background: #111a35; border:1px solid var(--line); border-radius:10px; padding:10px 12px; max-width: 360px; font-size:13px; display:none; }
+    .toast.show { display:block; }
+    .details pre { white-space: pre-wrap; word-break: break-word; margin: 8px 0 0; }
+    .kv { display:grid; grid-template-columns: 120px 1fr; gap:6px 10px; margin-top:8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>📚 PaperVault MVP+</h1>
+
+    <div class="grid">
+      <div class="card">
+        <div class="row">
+          <label>API Base</label>
+          <input id="baseUrl" value="" style="min-width:280px" disabled />
+          <label>Token</label>
+          <input id="apiToken" value="dev-token" style="min-width:180px" />
+          <button id="saveCfg" class="secondary">保存 Token</button>
+          <span class="muted">API Base 固定为当前页面同源（避免 CORS）</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row">
+          <strong>统计</strong>
+          <button id="btnStats" class="secondary">刷新</button>
+          <span id="stats" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row">
+          <input id="q" placeholder="关键词 q" />
+          <input id="tag" placeholder="标签 tag" />
+          <select id="readStatus">
+            <option value="">阅读状态(全部)</option>
+            <option value="unread">unread</option>
+            <option value="reading">reading</option>
+            <option value="read">read</option>
+          </select>
+          <input id="page" type="number" min="1" value="1" style="width:90px" />
+          <input id="pageSize" type="number" min="1" value="10" style="width:90px" />
+          <button id="btnSearch">搜索</button>
+          <span class="right muted" id="listMeta"></span>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button id="prevPage" class="secondary">上一页</button>
+          <button id="nextPage" class="secondary">下一页</button>
+        </div>
+
+        <table>
+          <thead>
+            <tr><th>ID</th><th>标题（点击看详情）</th><th>研究方向</th><th>标签</th><th>出版物</th><th>年份</th><th>操作</th></tr>
+          </thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+
+      <div class="card details" id="detailsCard" style="display:none">
+        <div class="row">
+          <strong>文章详情</strong>
+          <button id="closeDetails" class="secondary right">收起</button>
+        </div>
+        <div id="detailsBody" class="muted" style="margin-top:8px"></div>
+      </div>
+
+      <div class="card">
+        <div class="row">
+          <strong>上传 PDF</strong>
+          <input id="file" type="file" accept="application/pdf" />
+          <input id="title" placeholder="可选标题" style="min-width:200px" />
+          <input id="authors" placeholder="作者（逗号分隔）" style="min-width:200px" />
+          <input id="tags" placeholder="标签（逗号分隔）" style="min-width:200px" />
+          <button id="btnUpload">上传</button>
+        </div>
+        <div class="status" id="uploadStatus"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const cfg = {
+      get baseUrl(){ return window.location.origin; },
+      get token(){ return localStorage.getItem('pv.token') || 'dev-token'; },
+      set(_base, token){ localStorage.setItem('pv.token', token); }
+    };
+
+    const state = { page:1, pageSize:10, totalPages:1 };
+
+    function toast(msg, isErr=false){
+      const t = $('toast');
+      t.textContent = msg;
+      t.style.borderColor = isErr ? '#8b2f2f' : '#2a376b';
+      t.classList.add('show');
+      setTimeout(()=> t.classList.remove('show'), 2400);
+    }
+
+    function initCfg(){ $('baseUrl').value = cfg.baseUrl; $('apiToken').value = cfg.token; }
+    function headers(){ return {'x-api-token': $('apiToken').value.trim() || 'dev-token'}; }
+    function api(path){ return ($('baseUrl').value.trim().replace(/\/$/, '') + path); }
+
+    async function safeJson(res){
+      try { return await res.json(); } catch { return null; }
+    }
+
+    async function fetchStats(){
+      const r = await fetch(api('/api/v1/stats'), { headers: headers() });
+      if(!r.ok) throw new Error('统计请求失败: ' + r.status);
+      const j = await r.json();
+      $('stats').textContent = `papers=${j.paper_count} | tags=${j.tag_count} | collections=${j.collection_count} | storage=${j.storage_bytes}`;
+    }
+
+    async function showDetails(paperId){
+      const r = await fetch(api(`/api/v1/papers/${paperId}`), { headers: headers() });
+      const j = await safeJson(r);
+      if(!r.ok) throw new Error(j?.detail || `详情请求失败: ${r.status}`);
+
+      const authors = Array.isArray(j.authors) ? j.authors.join(', ') : (j.authors || '-');
+      const tags = Array.isArray(j.tags) ? j.tags.join(', ') : (j.tags || '-');
+      const abs = (j.abstract || '').trim() || '暂无摘要';
+
+      $('detailsBody').innerHTML = `
+        <div><strong>${j.title || '-'}</strong></div>
+        <div class="kv">
+          <div class="muted">作者</div><div>${authors}</div>
+          <div class="muted">期刊/会议</div><div>${j.venue || '-'}</div>
+          <div class="muted">发布日期</div><div>${j.publication_date || '-'}</div>
+          <div class="muted">DOI</div><div>${j.doi || '-'}</div>
+          <div class="muted">arXiv</div><div>${j.arxiv_id || '-'}</div>
+          <div class="muted">标签</div><div>${tags}</div>
+          <div class="muted">状态</div><div>${j.read_status || '-'}</div>
+        </div>
+        <div style="margin-top:10px"><strong>摘要</strong></div>
+        <pre>${abs}</pre>
+      `;
+      $('detailsCard').style.display = 'block';
+      $('detailsCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    async function downloadPaper(p){
+      const r = await fetch(api(`/api/v1/papers/${p.id}/download`), { headers: headers() });
+      if(!r.ok){
+        const body = await safeJson(r);
+        throw new Error(body?.detail || `下载失败: ${r.status}`);
+      }
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const filename = (p.title || p.id || 'paper').replace(/[\\/:*?"<>|]/g,'_') + '.pdf';
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast('下载成功: ' + filename);
+    }
+
+    function yearFromDate(publicationDate){
+      if(!publicationDate) return '-';
+      const s = String(publicationDate);
+      const m = s.match(/(19|20)\d{2}/);
+      return m ? m[0] : '-';
+    }
+
+    function paperRow(p){
+      const tr = document.createElement('tr');
+      const tags = Array.isArray(p.tags) ? p.tags.join(', ') : '';
+      const researchDirection = p.category || '-';
+      const venue = p.venue || '-';
+      const year = yearFromDate(p.publication_date);
+      tr.innerHTML = `
+        <td>${p.id ?? ''}</td>
+        <td><button class="linkbtn" data-action="detail">${p.title ?? '(无标题)'}</button></td>
+        <td>${researchDirection}</td>
+        <td>${tags || '-'}</td>
+        <td>${venue}</td>
+        <td>${year}</td>
+        <td>
+          <button class="secondary" data-action="detail">详情</button>
+          <button class="secondary" data-action="download">下载</button>
+        </td>
+      `;
+
+      tr.querySelectorAll('[data-action="detail"]').forEach(btn => {
+        btn.onclick = async () => {
+          try { await showDetails(p.id); }
+          catch (e) { toast(e.message || '加载详情失败', true); }
+        };
+      });
+
+      tr.querySelector('[data-action="download"]').onclick = async () => {
+        try { await downloadPaper(p); }
+        catch (e) { toast(e.message || '下载失败', true); }
+      };
+      return tr;
+    }
+
+    async function search(){
+      state.page = Number($('page').value || 1);
+      state.pageSize = Number($('pageSize').value || 10);
+
+      const sp = new URLSearchParams();
+      const q = $('q').value.trim();
+      const tag = $('tag').value.trim();
+      const rs = $('readStatus').value;
+      if(q) sp.set('q', q);
+      if(tag) sp.set('tag', tag);
+      if(rs) sp.set('read_status', rs);
+      sp.set('page', String(state.page));
+      sp.set('page_size', String(state.pageSize));
+
+      const r = await fetch(api('/api/v1/papers?' + sp.toString()), { headers: headers() });
+      const j = await safeJson(r);
+      if(!r.ok) throw new Error(j?.detail || ('搜索失败: ' + r.status));
+
+      const rows = j?.items || [];
+      $('tbody').innerHTML = '';
+      rows.forEach(x => $('tbody').appendChild(paperRow(x)));
+
+      state.totalPages = Number(j?.total_pages || 1);
+      $('listMeta').textContent = `第 ${j?.page || state.page}/${state.totalPages} 页 · 共 ${j?.total || rows.length} 条`;
+      $('prevPage').disabled = (state.page <= 1);
+      $('nextPage').disabled = (state.page >= state.totalPages);
+    }
+
+    async function upload(){
+      const file = $('file').files[0];
+      if(!file){ $('uploadStatus').innerHTML='<span class="err">请选择 PDF 文件</span>'; return; }
+      const fd = new FormData();
+      fd.append('file', file);
+
+      const sp = new URLSearchParams();
+      const title = $('title').value.trim();
+      const authors = $('authors').value.trim();
+      const tags = $('tags').value.trim();
+      if(title) sp.set('title', title);
+      if(authors) sp.set('authors', authors);
+      if(tags) sp.set('tags', tags);
+
+      const url = api('/api/v1/papers/upload') + (sp.toString() ? ('?' + sp.toString()) : '');
+
+      $('uploadStatus').textContent = '上传中...';
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: headers(),
+        body: fd
+      });
+
+      const j = await safeJson(r);
+      if(!r.ok){
+        $('uploadStatus').innerHTML = `<span class="err">上传失败</span>: ${j?.detail || r.status}`;
+        toast('上传失败', true);
+        return;
+      }
+
+      $('uploadStatus').innerHTML = `<span class="ok">上传成功</span>：${j?.title || '(无标题)'}`;
+      toast('上传成功');
+      $('file').value = '';
+      $('title').value = '';
+      $('authors').value = '';
+      $('tags').value = '';
+      await Promise.allSettled([fetchStats(), search()]);
+    }
+
+    $('saveCfg').onclick = () => {
+      cfg.set('', $('apiToken').value.trim());
+      toast('Token 已保存');
+    };
+
+    $('btnStats').onclick = () => fetchStats().catch(e => { $('stats').textContent = e.message; toast(e.message, true); });
+    $('btnSearch').onclick = () => search().catch(e => { $('listMeta').textContent = e.message; toast(e.message, true); });
+    $('btnUpload').onclick = () => upload();
+    $('closeDetails').onclick = () => { $('detailsCard').style.display = 'none'; };
+
+    $('prevPage').onclick = () => {
+      const p = Math.max(1, Number($('page').value || 1) - 1);
+      $('page').value = String(p);
+      search().catch(e => toast(e.message, true));
+    };
+    $('nextPage').onclick = () => {
+      const p = Number($('page').value || 1) + 1;
+      $('page').value = String(p);
+      search().catch(e => toast(e.message, true));
+    };
+
+    initCfg();
+    fetchStats().catch(()=>{});
+    search().catch(()=>{});
+  </script>
+</body>
+</html>
